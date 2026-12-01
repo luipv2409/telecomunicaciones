@@ -1,15 +1,17 @@
-self.addEventListener('install', evento => {
-    evento.waitUntil(
-        caches.open('trace-min-v1').then(cache => {
-            return cache.addAll(['/']);
-        })
-    );
+// Service Worker auto-limpiante: elimina cachés antiguos (trace-min-v1) para evitar versiones congeladas
+self.addEventListener('install', () => {
+  self.skipWaiting();
 });
 
-self.addEventListener('fetch', evento => {
-    evento.respondWith(
-        caches.match(evento.request).then(respuesta => {
-            return respuesta || fetch(evento.request);
-        })
-    );
+self.addEventListener('activate', (evento) => {
+  evento.waitUntil(
+    caches.keys()
+      .then((nombres) => Promise.all(nombres.map((n) => caches.delete(n))))
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (evento) => {
+  // Siempre priorizar la red para recibir despliegues nuevos de inmediato
+  evento.respondWith(fetch(evento.request));
 });

@@ -4,6 +4,16 @@ import App from './App.jsx'
 import './index.css'
 import 'maplibre-gl/dist/maplibre-gl.css'
 
+// Limpiar cualquier Service Worker antiguo que haya quedado cacheando index.html
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.getRegistrations().then((regs) => {
+    regs.forEach((reg) => reg.unregister());
+  }).catch(() => {});
+  if ('caches' in window) {
+    caches.keys().then((keys) => keys.forEach((k) => caches.delete(k))).catch(() => {});
+  }
+}
+
 ReactDOM.createRoot(document.getElementById('root')).render(
   <>
     <App />
