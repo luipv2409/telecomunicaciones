@@ -6,6 +6,7 @@ import { rutasHistorico } from './routes';
 import { rutasPuente } from './puente';
 import { rutasCamaraActuadores } from './camara_actuadores';
 import { rutasOta } from './ota';
+import { rutasAdminAnalitica } from './admin_analytics';
 import { configurarWebSockets } from './websocket';
 
 const iniciarServidor = async () => {
@@ -15,7 +16,7 @@ const iniciarServidor = async () => {
 
   await fastify.register(fastifyCors, {
     origin: true,
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS']
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
   });
   await fastify.register(websocketPlugin);
   await fastify.register(fastifyJwt, {
@@ -25,6 +26,7 @@ const iniciarServidor = async () => {
   await fastify.register(rutasPuente);
   await fastify.register(rutasCamaraActuadores);
   await fastify.register(rutasOta);
+  await fastify.register(rutasAdminAnalitica);
 
   configurarWebSockets(fastify);
 

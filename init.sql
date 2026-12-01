@@ -67,3 +67,14 @@ CREATE TABLE IF NOT EXISTS alertas (
 
 CREATE INDEX IF NOT EXISTS idx_alertas_dispositivo_tiempo ON alertas (dispositivo_id, timestamp);
 CREATE INDEX IF NOT EXISTS idx_geocercas_poligono ON geocercas USING GIST (poligono);
+
+CREATE TABLE IF NOT EXISTS vehiculos_meta (
+    dispositivo_id VARCHAR(50) PRIMARY KEY,
+    alias VARCHAR(100),
+    placa VARCHAR(30),
+    tipo VARCHAR(40) DEFAULT 'Camión Blindado',
+    color VARCHAR(20) DEFAULT '#06b6d4',
+    limite_velocidad NUMERIC DEFAULT 80,
+    notas TEXT,
+    actualizado_en TIMESTAMPTZ DEFAULT NOW()
+);

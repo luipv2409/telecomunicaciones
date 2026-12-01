@@ -258,37 +258,15 @@ export default function OtaManager({ auth, alVolver, alIrAlMapa }) {
   };
 
   return (
-    <div className="min-h-screen w-full bg-zinc-950 text-white p-4 sm:p-6 overflow-y-auto">
-      <div className="max-w-6xl mx-auto space-y-6 pb-12">
-        {/* Cabecera */}
-        <div className="flex flex-wrap items-center justify-between gap-3 bg-zinc-900/90 border border-zinc-800 rounded-2xl p-4 shadow-xl">
-          <div className="flex items-center gap-3">
-            <button
-              onClick={alVolver}
-              className="bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-white font-semibold py-2 px-3.5 rounded-xl text-xs transition"
-            >
-              ← Menú
-            </button>
-            {alIrAlMapa && (
-              <button
-                onClick={alIrAlMapa}
-                className="bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 font-semibold py-2 px-3.5 rounded-xl text-xs transition"
-              >
-                🗺️ Ir al Mapa
-              </button>
-            )}
-            <div>
-              <h1 className="text-lg sm:text-xl font-extrabold text-white flex items-center gap-2">
-                <span>🔄</span> Actualización Remota de Firmware (OTA)
-              </h1>
-              <p className="text-xs text-zinc-400">
-                Actualiza el código de tus ESP32-S3 por internet sin conectar cables USB
-              </p>
-            </div>
-          </div>
-
+    <div className="h-full w-full bg-zinc-950 text-white p-4 sm:p-6 overflow-y-auto">
+      <div className="max-w-6xl mx-auto space-y-5 pb-12">
+        {/* Barra de estado del canal */}
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-[#111114] border border-zinc-800/80 rounded-xl px-4 py-3">
+          <p className="text-xs text-zinc-400">
+            Sube el archivo compilado <code className="text-zinc-200">.ino.bin</code> para actualizar tus ESP32-S3 por internet.
+          </p>
           <div className="flex items-center gap-2 text-xs font-mono">
-            <span className={`w-2.5 h-2.5 rounded-full ${wsConectado ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`} />
+            <span className={`w-2 h-2 rounded-full ${wsConectado ? 'bg-emerald-500' : 'bg-amber-500'}`} />
             <span className="text-zinc-400">{wsConectado ? 'Canal en vivo activo' : 'Sincronizando...'}</span>
           </div>
         </div>
