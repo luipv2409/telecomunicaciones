@@ -1,4 +1,4 @@
-﻿# ==========================================
+# ==========================================
 # TRACE-MIN - Script de Despliegue en 1 Clic
 # ==========================================
 # Sube tus cambios a GitHub y actualiza japon-server automáticamente
