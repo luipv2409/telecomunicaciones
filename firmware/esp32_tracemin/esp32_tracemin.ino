@@ -36,22 +36,24 @@
 */
 
 #include "portal_html.h"
+#include "certificados.h"
+#include "cola_telemetria.h"
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <DNSServer.h>
 #include <HTTPClient.h>
 #include <Preferences.h>
-#include <Update.h>
 #include <WebServer.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
-#include <esp_ota_ops.h>
+#include <esp_random.h>
 #include <esp_task_wdt.h>
+#include <sys/time.h>
 
 // =============================================================================
 //  CONFIGURACION RAPIDA: MODIFICA AQUI PARA TU ENTORNO
 // =============================================================================
-#define FIRMWARE_VERSION "3.2-ota"
+#define FIRMWARE_VERSION "3.3-manual"
 
 // Marca embebida en el binario .bin para que el servidor detecte la version
 // sola
@@ -100,6 +102,7 @@ extern const char MARCA_BINARIO_OTA[] __attribute__((used)) =
 static const char *SSID_PORTAL = "TRACEMIN-ESP32";
 static const char *CLAVE_PORTAL = "tracemin123";
 static const uint32_t INTERVALO_CONSULTA_MS = 2000; // Envio cada 2 segundos
+static const uint32_t INTERVALO_SIN_WIFI_MS = 15000;
 static const uint32_t EDAD_MAXIMA_GPS_MS = 60000;
 static const uint32_t TIMEOUT_CONEXION_WIFI_MS = 15000;
 static const uint32_t ESPERA_MIN_REINTENTO_MS = 10000;
@@ -181,14 +184,14 @@ uint32_t paquetesEnviados = 0;
 uint32_t ultimaConsulta = 0;
 uint32_t tiempoPresionBoot = 0;
 
-// Estado de actualizacion remota OTA
-String sketchMd5Actual = "";
-bool otaEnCurso = false;
-bool pendienteConfirmarOta = false;
-bool solicitudCheckOtaPortal = false;
-String ultimoMensajeOta = "Listo para OTA (" FIRMWARE_VERSION ")";
-String ultimoMd5Fallido = "";
-uint32_t tsUltimoFalloOta = 0;
+// Credencial asociada al servidor y al identificador configurados al aprovisionar.
+String claveDispositivo;
+String origenCredencial;
+String dispositivoCredencial;
+String sketchMd5Actual;
+ColaTelemetria colaTelemetria;
+uint32_t siguienteEnvio = 0;
+uint32_t lecturaCelularLocal = 0;
 
 // Redes guardadas
 RedGuardada redesGuardadas[MAX_REDES_GUARDADAS];
@@ -227,6 +230,7 @@ bool guardarManualFlag = true;
 // Buffer para lectura de NMEA del NEO-6M
 String lineaNMEA = "";
 bool neoGpsValido = false;
+uint32_t neoUltimoFix = 0;
 double neoLat = 0.0;
 double neoLon = 0.0;
 float neoVel = 0.0;
@@ -311,6 +315,22 @@ void procesarNMEA(const String &nmea) {
       neoLon = decLon;
       neoVel = kmh;
       neoGpsValido = true;
+      neoUltimoFix = millis();
+      if (campo >= 10 && campos[9].length() == 6 && campos[1].length() >= 6 &&
+          time(nullptr) < 1700000000) {
+        struct tm utc = {};
+        utc.tm_year = 100 + campos[9].substring(4, 6).toInt();
+        utc.tm_mon = campos[9].substring(2, 4).toInt() - 1;
+        utc.tm_mday = campos[9].substring(0, 2).toInt();
+        utc.tm_hour = campos[1].substring(0, 2).toInt();
+        utc.tm_min = campos[1].substring(2, 4).toInt();
+        utc.tm_sec = campos[1].substring(4, 6).toInt();
+        const time_t epoca = mktime(&utc);
+        if (epoca >= 1700000000) {
+          struct timeval hora = {epoca, 0};
+          settimeofday(&hora, nullptr);
+        }
+      }
     }
   }
 }
@@ -984,21 +1004,9 @@ void rutaApiEstado() {
   doc["uptime_s"] = millis() / 1000;
   doc["firmware"] = FIRMWARE_VERSION;
   doc["sketch_md5"] = sketchMd5Actual;
-  doc["ota_msg"] = ultimoMensajeOta;
   responderJson(200, doc);
 }
 
-void rutaApiOtaBuscar() {
-  if (WiFi.status() != WL_CONNECTED) {
-    responderError(400, "El ESP32 necesita estar conectado a internet primero");
-    return;
-  }
-  solicitudCheckOtaPortal = true;
-  JsonDocument doc;
-  doc["ok"] = true;
-  doc["mensaje"] = "Consultando servidor OTA en la nube...";
-  responderJson(200, doc);
-}
 
 void rutaApiScan() {
   bool nuevo = servidor.hasArg("nuevo") && servidor.arg("nuevo") == "1";
@@ -1147,6 +1155,11 @@ void rutaApiServidor() {
   }
   if (puerto.length() == 0 && host.startsWith("https://"))
     puerto = "443";
+  if (colaTelemetria.pendiente() &&
+      (host != cfg.host || puerto != cfg.puerto || (disp.length() > 0 && disp != cfg.dispositivo))) {
+    responderError(409, "Envía las lecturas guardadas antes de cambiar el servidor o el equipo");
+    return;
+  }
 
   cfg.host = host;
   cfg.puerto = puerto;
@@ -1296,6 +1309,7 @@ void rutaApiSensorDirecto() {
   telemetria.acel_y = doc["aceleracion_y"] | telemetria.acel_y;
   telemetria.acel_z = doc["aceleracion_z"] | telemetria.acel_z;
   telemetria.fuente_celular_activa = true;
+  lecturaCelularLocal = millis();
 
   servidor.send(
       200, "application/json",
@@ -1325,7 +1339,6 @@ void iniciarPortal() {
   servidor.on("/api/wifi/guardar", HTTP_POST, rutaApiGuardarRed);
   servidor.on("/api/wifi/olvidar", HTTP_POST, rutaApiOlvidar);
   servidor.on("/api/servidor", HTTP_POST, rutaApiServidor);
-  servidor.on("/api/ota/buscar", HTTP_POST, rutaApiOtaBuscar);
   servidor.on("/sensor", HTTP_GET, paginaSensorCelular);
   servidor.on("/api/sensor", HTTP_POST, rutaApiSensorDirecto);
   servidor.on("/api/sensor", HTTP_OPTIONS, rutaOpciones);
@@ -1347,323 +1360,117 @@ void iniciarPortal() {
 }
 
 // =============================================================================
-//  MOTOR DE ACTUALIZACION REMOTA DE FIRMWARE (HTTPS OTA)
+//  CREDENCIAL USB Y HTTP AUTENTICADO
 // =============================================================================
+void revisarCredencialUsb() {
+  static String linea;
+  static bool desbordado = false;
+  while (Serial.available()) {
+    const char caracter = static_cast<char>(Serial.read());
+    if (caracter == '\r') continue;
+    if (caracter != '\n') {
+      if (linea.length() < 140) linea += caracter;
+      else desbordado = true;
+      continue;
+    }
+    if (!desbordado && linea.startsWith("CLAVE ")) {
+      String nueva = linea.substring(6);
+      nueva.trim();
+      bool valida = nueva.length() >= 32 && nueva.length() <= 128;
+      for (size_t i = 0; valida && i < nueva.length(); ++i) {
+        const char c = nueva[i];
+        valida = isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_';
+      }
+      if (valida && esConexionHttps() && cfg.dispositivo.length() > 0) {
+        memoria.begin("tracemin", false);
+        memoria.putString("key_origin", urlBase());
+        memoria.putString("key_device", cfg.dispositivo);
+        if (memoria.putString("device_key", nueva) == nueva.length()) {
+          origenCredencial = urlBase();
+          dispositivoCredencial = cfg.dispositivo;
+          claveDispositivo = nueva;
+          Serial.println("[CONFIG] Credencial guardada para este equipo y servidor.");
+        } else {
+          Serial.println("[CONFIG] Error guardando credencial en NVS.");
+        }
+        memoria.end();
+      } else {
+        Serial.println("[CONFIG] Revisa la credencial y el servidor HTTPS configurado.");
+      }
+    }
+    linea = "";
+    desbordado = false;
+  }
+}
+
+bool credencialVigente() {
+  return claveDispositivo.length() > 0 && origenCredencial == urlBase() &&
+         dispositivoCredencial == cfg.dispositivo;
+}
+
 bool iniciarHttp(HTTPClient &http, const String &url, bool https) {
-  http.setReuse(true); // Mantener viva la conexion TLS entre envios
-  http.setConnectTimeout(4000);
-  http.setTimeout(4000);
-  bool ok =
-      https ? http.begin(clienteSeguro, url) : http.begin(clientePlano, url);
-  if (ok) {
-    http.addHeader("ngrok-skip-browser-warning", "true");
-    http.addHeader("User-Agent", "TraceMin-ESP32S3/" FIRMWARE_VERSION);
-  }
-  return ok;
-}
-
-void reportarEstadoOta(const char *estado, int progreso,
-                       const String &mensaje) {
-  ultimoMensajeOta = mensaje;
-  if (WiFi.status() != WL_CONNECTED || cfg.host.length() == 0)
-    return;
-
-  bool https = esConexionHttps();
-  WiFiClientSecure tlsRep;
-  WiFiClient tcpRep;
-  if (https) {
-    tlsRep.setInsecure();
-    tlsRep.setHandshakeTimeout(8);
-  }
-  HTTPClient http;
-  http.setConnectTimeout(4000);
-  http.setTimeout(4000);
-  String url = urlBase() + "/api/ota/reporte";
-  if (https ? http.begin(tlsRep, url) : http.begin(tcpRep, url)) {
-    http.addHeader("Content-Type", "application/json");
-    http.addHeader("User-Agent", "TraceMin-ESP32S3/" FIRMWARE_VERSION);
-    JsonDocument doc;
-    doc["dispositivo_id"] = cfg.dispositivo;
-    doc["estado"] = estado;
-    doc["progreso"] = progreso;
-    doc["mensaje"] = mensaje;
-    doc["version"] = FIRMWARE_VERSION;
-    doc["md5"] = sketchMd5Actual;
-    String cuerpo;
-    serializeJson(doc, cuerpo);
-    http.POST(cuerpo);
-    http.end();
-  }
-}
-
-bool ejecutarActualizacionOta(const String &rutaUrl, const String &nuevaVersion,
-                              const String &md5Esperado, bool forzar) {
-  if (otaEnCurso || WiFi.status() != WL_CONNECTED || cfg.host.length() == 0)
-    return false;
-
-  if (!forzar && md5Esperado.length() == 32 &&
-      sketchMd5Actual.equalsIgnoreCase(md5Esperado)) {
-    ultimoMensajeOta = "Ya tiene instalado este binario (MD5 identico)";
-    return false;
-  }
-
-  if (!forzar && md5Esperado.length() > 0 && md5Esperado == ultimoMd5Fallido &&
-      (millis() - tsUltimoFalloOta < 300000UL)) {
-    return false;
-  }
-
-  otaEnCurso = true;
-  estadoSistema = "Actualizando firmware OTA a v" + nuevaVersion + "...";
-  Serial.println("\n=======================================================");
-  Serial.printf("[OTA] Iniciando actualizacion remota -> v%s\n",
-                nuevaVersion.c_str());
-  Serial.printf("[OTA] MD5 esperado: %s\n", md5Esperado.length()
-                                                ? md5Esperado.c_str()
-                                                : "(sin especificar)");
-  Serial.println("=======================================================");
-
-  // Liberar buffers TLS persistentes para disponer del maximo de RAM libre
-  cerrarClientesHttp();
-  esp_task_wdt_reset();
-
-  reportarEstadoOta("descargando", 10,
-                    "Iniciando descarga en ESP32 (v" + nuevaVersion + ")...");
-
-  String urlCompleta = rutaUrl;
-  if (!urlCompleta.startsWith("http://") &&
-      !urlCompleta.startsWith("https://")) {
-    if (!urlCompleta.startsWith("/"))
-      urlCompleta = "/" + urlCompleta;
-    urlCompleta = urlBase() + urlCompleta;
-  }
-
-  bool https = urlCompleta.startsWith("https://");
-  WiFiClientSecure tlsOta;
-  WiFiClient tcpOta;
-  if (https) {
-    tlsOta.setInsecure();
-    tlsOta.setHandshakeTimeout(12);
-  }
-
-  HTTPClient httpOta;
-  httpOta.setConnectTimeout(10000);
-  httpOta.setTimeout(20000);
-  httpOta.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-
-  const char *cabecerasInteres[] = {"X-MD5", "X-Firmware-Version"};
-  httpOta.collectHeaders(cabecerasInteres, 2);
-
-  bool okBegin = https ? httpOta.begin(tlsOta, urlCompleta)
-                       : httpOta.begin(tcpOta, urlCompleta);
-  if (!okBegin) {
-    String msg = "No se pudo abrir conexion a " + urlCompleta;
-    Serial.printf("[OTA ERROR] %s\n", msg.c_str());
-    reportarEstadoOta("error", 0, msg);
-    otaEnCurso = false;
-    return false;
-  }
-
-  httpOta.addHeader("ngrok-skip-browser-warning", "true");
-  httpOta.addHeader("User-Agent", "TraceMin-ESP32S3/" FIRMWARE_VERSION);
-
-  esp_task_wdt_reset();
-  int codigo = httpOta.GET();
-  if (codigo != 200) {
-    String msg = "Servidor OTA respondio HTTP " + String(codigo);
-    Serial.printf("[OTA ERROR] %s\n", msg.c_str());
-    httpOta.end();
-    ultimoMd5Fallido = md5Esperado;
-    tsUltimoFalloOta = millis();
-    reportarEstadoOta("error", 0, msg);
-    otaEnCurso = false;
-    return false;
-  }
-
-  int totalBytes = httpOta.getSize();
-  String md5Final = md5Esperado;
-  if (md5Final.length() != 32 && httpOta.hasHeader("X-MD5")) {
-    md5Final = httpOta.header("X-MD5");
-    md5Final.trim();
-  }
-
-  if (totalBytes < 65536 || totalBytes > 3145728) {
-    String msg =
-        "Tamano de binario invalido (" + String(totalBytes) + " bytes)";
-    Serial.printf("[OTA ERROR] %s\n", msg.c_str());
-    httpOta.end();
-    ultimoMd5Fallido = md5Final;
-    tsUltimoFalloOta = millis();
-    reportarEstadoOta("error", 0, msg);
-    otaEnCurso = false;
-    return false;
-  }
-
-  if (!Update.begin((size_t)totalBytes, U_FLASH, PIN_LED_ESTADO, HIGH)) {
-    String msg =
-        String("No se pudo iniciar particion OTA: ") + Update.errorString();
-    Serial.printf("[OTA ERROR] %s\n", msg.c_str());
-    httpOta.end();
-    ultimoMd5Fallido = md5Final;
-    tsUltimoFalloOta = millis();
-    reportarEstadoOta("error", 0, msg);
-    otaEnCurso = false;
-    return false;
-  }
-
-  // IMPORTANTE: setMD5 debe llamarse DESPUES de Update.begin()
-  if (md5Final.length() == 32) {
-    Update.setMD5(md5Final.c_str());
-  }
-  Update.onProgress([](size_t progreso, size_t total) {
-    (void)progreso;
-    (void)total;
-    esp_task_wdt_reset();
-  });
-
-  WiFiClient *stream = httpOta.getStreamPtr();
-  uint8_t buf[2048];
-  size_t escritos = 0;
-  int ultimoPctLog = 0;
-  bool reportadoMitad = false;
-  uint32_t ultimoDatoMs = millis();
-  uint32_t inicioDescargaMs = millis();
-  String errorStream = "";
-
-  while (escritos < (size_t)totalBytes) {
-    esp_task_wdt_reset();
-    if (millis() - inicioDescargaMs > 180000UL ||
-        millis() - ultimoDatoMs > 20000UL) {
-      errorStream = "Tiempo de espera agotado descargando el binario";
-      break;
-    }
-
-    size_t disp = stream->available();
-    if (disp > 0) {
-      size_t leer = disp > sizeof(buf) ? sizeof(buf) : disp;
-      int leidos = stream->readBytes(buf, leer);
-      if (leidos > 0) {
-        ultimoDatoMs = millis();
-        if (Update.write(buf, (size_t)leidos) != (size_t)leidos) {
-          errorStream = String("Fallo grabando flash: ") + Update.errorString();
-          break;
-        }
-        escritos += (size_t)leidos;
-        int pct = (int)((escritos * 100ULL) / (size_t)totalBytes);
-        if (pct >= ultimoPctLog + 20) {
-          ultimoPctLog = pct;
-          Serial.printf("[OTA] Progreso flash: %d%% (%u / %d bytes)\n", pct,
-                        (unsigned)escritos, totalBytes);
-        }
-        if (!reportadoMitad && pct >= 55) {
-          reportadoMitad = true;
-          estadoSistema = "Grabando flash OTA (" + String(pct) + "%)...";
-        }
-      }
-    } else {
-      if (!httpOta.connected() && escritos < (size_t)totalBytes) {
-        errorStream = "Conexion interrumpida durante la descarga OTA";
-        break;
-      }
-      delay(5);
-    }
-  }
-  httpOta.end();
-  esp_task_wdt_reset();
-
-  if (errorStream.length() > 0) {
-    Update.abort();
-    Serial.printf("[OTA ERROR] %s\n", errorStream.c_str());
-    ultimoMd5Fallido = md5Final;
-    tsUltimoFalloOta = millis();
-    reportarEstadoOta("error", 0, errorStream);
-    estadoSistema = "Error OTA: " + errorStream;
-    otaEnCurso = false;
-    return false;
-  }
-
-  if (!Update.end(true) || !Update.isFinished()) {
-    String msg =
-        String("Verificacion MD5/Flash fallida: ") + Update.errorString();
-    Update.abort();
-    Serial.printf("[OTA ERROR] %s\n", msg.c_str());
-    ultimoMd5Fallido = md5Final;
-    tsUltimoFalloOta = millis();
-    reportarEstadoOta("error", 0, msg);
-    estadoSistema = "Error OTA: " + msg;
-    otaEnCurso = false;
-    return false;
-  }
-
-  // Guardar MD5 previo para confirmar el exito en el siguiente arranque
-  memoria.begin("tracemin", false);
-  memoria.putString("ota_prev", sketchMd5Actual);
-  memoria.end();
-
-  Serial.printf(
-      "[OTA EXITO] Firmware v%s verificado y grabado! Reiniciando...\n",
-      nuevaVersion.c_str());
-  reportarEstadoOta("reiniciando", 100,
-                    "Flash verificada OK (MD5). Reiniciando ESP32 a v" +
-                        nuevaVersion + "...");
-  delay(600);
-  ESP.restart();
+  if (!https || !credencialVigente() || time(nullptr) < 1700000000) return false;
+  http.setReuse(true);
+  http.setConnectTimeout(3500);
+  http.setTimeout(3500);
+  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+  if (!http.begin(clienteSeguro, url)) return false;
+  http.addHeader("User-Agent", "TraceMin-ESP32S3/" FIRMWARE_VERSION);
+  http.addHeader("X-Device-Key", claveDispositivo);
+  http.addHeader("X-Device-Id", cfg.dispositivo);
   return true;
 }
 
-void verificarOtaDesdePortal() {
-  if (WiFi.status() != WL_CONNECTED || cfg.host.length() == 0)
-    return;
-
-  bool https = esConexionHttps();
+bool publicarLecturas(const String &cuerpo) {
   HTTPClient http;
-  String url = urlBase() + "/api/ota/check?dispositivo_id=" + cfg.dispositivo +
-               "&version=" + String(FIRMWARE_VERSION) +
-               "&md5=" + sketchMd5Actual + "&manual=1";
-  if (!iniciarHttp(http, url, https)) {
-    ultimoMensajeOta = "No se pudo conectar al servidor OTA";
-    return;
-  }
-  int codigo = http.GET();
-  if (codigo == 200) {
-    String resp = http.getString();
-    http.end();
-    JsonDocument doc;
-    if (!deserializeJson(doc, resp)) {
-      bool disponible = doc["disponible"] | false;
-      bool actualizar = doc["actualizar"] | false;
-      String ver = doc["version"] | "";
-      String md5 = doc["md5"] | "";
-      String ruta = doc["url"] | "/api/ota/download";
-      if (!disponible) {
-        ultimoMensajeOta = "No hay binarios publicados en el servidor";
-      } else if (actualizar) {
-        ejecutarActualizacionOta(ruta, ver, md5, false);
-      } else {
-        ultimoMensajeOta = "Ya estas en la ultima version (v" + ver + ")";
-      }
+  if (!iniciarHttp(http, urlBase() + "/api/telemetria", esConexionHttps())) return false;
+  http.addHeader("Content-Type", "application/json");
+  const int codigo = http.POST(cuerpo);
+  JsonDocument confirmacion;
+  bool confirmada = false;
+  if (codigo > 0) {
+    String respuesta = http.getString();
+    if (codigo >= 200 && codigo < 300 && !deserializeJson(confirmacion, respuesta)) {
+      confirmada = strcmp(confirmacion["estado"] | "", "ok") == 0;
     }
-  } else {
-    if (codigo > 0)
-      http.getString();
-    http.end();
-    ultimoMensajeOta = "Servidor OTA respondio HTTP " + String(codigo);
   }
+  http.end();
+  if (codigo <= 0) cerrarClientesHttp();
+  if (!confirmada) Serial.printf("[TELEMETRIA] Envío pendiente, HTTP %d\n", codigo);
+  return confirmada;
 }
+
 
 // =============================================================================
 //  CONSULTA AL PUENTE CELULAR Y TRANSMISION A LA BASE DE DATOS
 // =============================================================================
 
 void consultarYReenviar() {
-  if (WiFi.status() != WL_CONNECTED || estadoWifi != WF_CONECTADO ||
-      cfg.host.length() == 0)
+  if (!credencialVigente()) {
+    estadoSistema = "Provisiona la credencial del equipo por USB";
     return;
+  }
+  const bool conectado = WiFi.status() == WL_CONNECTED && estadoWifi == WF_CONECTADO;
+  bool puedeEnviar = conectado && static_cast<int32_t>(millis() - siguienteEnvio) >= 0;
+  if (puedeEnviar && colaTelemetria.pendiente()) {
+    const String lote = colaTelemetria.leerLote();
+    if (lote.length() > 0 && publicarLecturas(lote)) {
+      colaTelemetria.confirmarLote();
+      paquetesEnviados++;
+    } else if (lote.length() > 0) {
+      siguienteEnvio = millis() + 10000;
+      puedeEnviar = false;
+    }
+  }
+  const bool gpsReciente = neoGpsValido && millis() - neoUltimoFix <= 10000;
+  const bool https = esConexionHttps();
+  bool puenteReciente = lecturaCelularLocal != 0 && millis() - lecturaCelularLocal <= 15000;
+  telemetria.fuente_celular_activa = puenteReciente;
+  if (puenteReciente) telemetria.timestamp_origen = "";
 
-  bool https = esConexionHttps();
-  bool puenteReciente = false;
 
   // 1. Consultar el puente de datos del celular en el backend
-  if (cfg.puente.length() > 0) {
+  if (puedeEnviar && cfg.puente.length() > 0) {
     HTTPClient httpPuente;
     String urlPuente = urlBase() + "/api/puente/gps?id=" + cfg.puente;
     if (iniciarHttp(httpPuente, urlPuente, https)) {
@@ -1716,10 +1523,15 @@ void consultarYReenviar() {
   esp_task_wdt_reset();
 
   // 2. Usar GPS NEO-6M fisico SOLO si el celular/simulador no esta enviando ruta activa
-  if (neoGpsValido && !puenteReciente) {
+  if (gpsReciente && !puenteReciente) {
     telemetria.latitud = neoLat;
     telemetria.longitud = neoLon;
     telemetria.velocidad = neoVel;
+  }
+
+  if (!puenteReciente && !gpsReciente) {
+    estadoSistema = "Esperando una posición reciente";
+    return;
   }
 
   // 3. Leer distancia del sensor ultrasonico fisico HC-SR04
@@ -1741,8 +1553,8 @@ void consultarYReenviar() {
   salida["altitud"] = telemetria.altitud;
   salida["rumbo"] = telemetria.rumbo;
   salida["temperatura"] = telemetria.temperatura;
-  salida["voltaje"] = telemetria.voltaje;
-  salida["bateria"] = telemetria.bateria;
+  if (puenteReciente) salida["voltaje"] = telemetria.voltaje;
+  if (puenteReciente) salida["bateria"] = telemetria.bateria;
 
   // Sensores inerciales (horizonte artificial e inclinometro)
   salida["vibracion"] = telemetria.vibracion;
@@ -1761,78 +1573,55 @@ void consultarYReenviar() {
   extra["distancia_cm"] =
       (telemetria.distancia_cm > 0.0f) ? telemetria.distancia_cm : 0.0f;
   extra["puerta_abierta"] = telemetria.puerta_abierta;
-  extra["gps_hardware"] = neoGpsValido;
-  extra["puente_celular"] = telemetria.fuente_celular_activa;
+  extra["gps_hardware"] = gpsReciente && !puenteReciente;
+  extra["puente_celular"] = puenteReciente;
   extra["firmware"] = FIRMWARE_VERSION;
   extra["wifi_ssid"] = WiFi.SSID();
   extra["wifi_rssi"] = (int)WiFi.RSSI();
   extra["ip_local"] = WiFi.localIP().toString();
   extra["uptime_s"] = millis() / 1000;
 
-  String cuerpo;
-  serializeJson(salida, cuerpo);
-
-  // 6. Enviar paquete a /api/telemetria
-  HTTPClient envio;
-  String urlTelemetria = urlBase() + "/api/telemetria";
-  if (!iniciarHttp(envio, urlTelemetria, https)) {
-    estadoSistema = "Fallo conexion a /api/telemetria";
-    cerrarClientesHttp();
+  struct timeval hora;
+  gettimeofday(&hora, nullptr);
+  if (hora.tv_sec < 1700000000) {
+    estadoSistema = "Esperando hora GNSS o NTP";
     return;
   }
-  envio.addHeader("Content-Type", "application/json");
-
-  int resultado = envio.POST(cuerpo);
-  String respuestaServidor = "";
-  if (resultado > 0)
-    respuestaServidor =
-        envio.getString(); // Leer respuesta y mantener conexion viva
-  envio.end();
-
-  if (resultado >= 200 && resultado < 300) {
-    paquetesEnviados++;
-    estadoSistema = "Transmitiendo OK #" + String(paquetesEnviados);
-    digitalWrite(PIN_LED_ESTADO, HIGH);
-    delay(40);
-    digitalWrite(PIN_LED_ESTADO, LOW);
-    Serial.printf("[TELEMETRIA #%u] %s | Lat: %.5f, Lon: %.5f | Pitch: %.1f, "
-                  "Roll: %.1f | Vib: %.2fG | Dist: %.1fcm\n",
-                  paquetesEnviados, cfg.dispositivo.c_str(), telemetria.latitud,
-                  telemetria.longitud, telemetria.pitch, telemetria.roll,
-                  telemetria.vibracion, telemetria.distancia_cm);
-
-    // Si acaba de arrancar tras una actualizacion OTA exitosa, confirmarlo
-    if (pendienteConfirmarOta) {
-      pendienteConfirmarOta = false;
-      esp_ota_mark_app_valid_cancel_rollback();
-      reportarEstadoOta("completado", 100,
-                        String("Firmware v") + FIRMWARE_VERSION +
-                            " activo y verificado en linea");
-    }
-
-    // Revisar si el servidor envio una orden de actualizacion OTA en este
-    // latido
-    if (respuestaServidor.indexOf("\"ota\"") >= 0) {
-      JsonDocument respDoc;
-      if (!deserializeJson(respDoc, respuestaServidor)) {
-        JsonObject otaObj = respDoc["ota"];
-        if (!otaObj.isNull() && (otaObj["actualizar"] | false)) {
-          String verNueva = otaObj["version"] | "nueva";
-          String md5Nuevo = otaObj["md5"] | "";
-          String urlDescarga = otaObj["url"] | "/api/ota/download";
-          bool forzarOta = otaObj["forzar"] | false;
-          ejecutarActualizacionOta(urlDescarga, verNueva, md5Nuevo, forzarOta);
-        }
-      }
-    }
+  const int64_t capturaMs = static_cast<int64_t>(hora.tv_sec) * 1000 + hora.tv_usec / 1000;
+  if (puenteReciente && telemetria.timestamp_origen.length() > 0) {
+    salida["timestamp"] = telemetria.timestamp_origen;
   } else {
-    if (resultado <= 0)
-      cerrarClientesHttp();
-    estadoSistema = "Error HTTP " + String(resultado);
-    Serial.printf("[ERROR] HTTP %d al enviar telemetria a %s\n", resultado,
-                  urlTelemetria.c_str());
+    salida["timestamp"] = capturaMs;
+  }
+
+  char eventoId[37];
+  uint32_t aleatorio[4];
+  esp_fill_random(aleatorio, sizeof(aleatorio));
+  snprintf(eventoId, sizeof(eventoId), "%08lx-%04lx-%04lx-%04lx-%04lx%08lx",
+           (unsigned long)aleatorio[0], (unsigned long)(aleatorio[1] >> 16),
+           (unsigned long)((aleatorio[1] & 0xfff) | 0x4000),
+           (unsigned long)(((aleatorio[2] >> 16) & 0x3fff) | 0x8000),
+           (unsigned long)(aleatorio[2] & 0xffff), (unsigned long)aleatorio[3]);
+  salida["evento_id"] = String(eventoId);
+  String cuerpo;
+  serializeJson(salida, cuerpo);
+  if (puedeEnviar && !colaTelemetria.pendiente()) {
+    if (publicarLecturas(cuerpo)) {
+      paquetesEnviados++;
+      estadoSistema = "Transmitiendo OK #" + String(paquetesEnviados);
+      return;
+    }
+    siguienteEnvio = millis() + 10000;
+  }
+
+  if (colaTelemetria.guardar(cuerpo)) {
+    estadoSistema = "Telemetría pendiente en LittleFS";
+  } else {
+    estadoSistema = "Lectura sin guardar: cola llena o no disponible";
+    Serial.println("[COLA] No se pudo guardar la lectura.");
   }
 }
+
 
 // =============================================================================
 //  SETUP Y LOOP PRINCIPAL
@@ -1866,23 +1655,20 @@ void setup() {
   Serial.printf("[OTA] %s | MD5: %s\n", MARCA_BINARIO_OTA,
                 sketchMd5Actual.c_str());
 
-  // Comprobar si venimos de completar una actualizacion remota OTA
+  clienteSeguro.setCACert(TRACE_CA);
+  clienteSeguro.setHandshakeTimeout(5);
+  configTime(0, 0, "time.cloudflare.com", "pool.ntp.org");
   memoria.begin("tracemin", false);
-  String otaPrevMd5 = memoria.getString("ota_prev", "");
-  if (otaPrevMd5.length() > 0) {
-    memoria.remove("ota_prev");
-    if (sketchMd5Actual.length() > 0 && sketchMd5Actual != otaPrevMd5) {
-      pendienteConfirmarOta = true;
-      ultimoMensajeOta = "Actualizado con exito a " FIRMWARE_VERSION;
-      Serial.println("[OTA] Nuevo firmware arrancado tras actualizacion OTA!");
-    }
+  claveDispositivo = memoria.getString("device_key", "");
+  origenCredencial = memoria.getString("key_origin", "");
+  dispositivoCredencial = memoria.getString("key_device", "");
+  if (colaTelemetria.iniciar(!memoria.getBool("cola_init", false))) {
+    memoria.putBool("cola_init", true);
+  } else {
+    Serial.println("[COLA] LittleFS no disponible.");
   }
   memoria.end();
 
-  // Cliente TLS: Cloudflare usa certificados validos; se omite la validacion
-  // para no depender de la fecha/hora ni de certificados raiz en el ESP32.
-  clienteSeguro.setInsecure();
-  clienteSeguro.setHandshakeTimeout(8);
 
   WiFi.persistent(false); // Las credenciales las gestiona este firmware
   WiFi.setHostname("tracemin-esp32");
@@ -1956,15 +1742,12 @@ void loop() {
     parpadearLed(500);
   }
 
-  // Solicitud manual de revision OTA desde el portal local (192.168.4.1)
-  if (solicitudCheckOtaPortal) {
-    solicitudCheckOtaPortal = false;
-    verificarOtaDesdePortal();
-  }
+  revisarCredencialUsb();
 
   // Ciclo de telemetria cada INTERVALO_CONSULTA_MS
   uint32_t ahora = millis();
-  if (ahora - ultimaConsulta >= INTERVALO_CONSULTA_MS) {
+  const uint32_t intervalo = WiFi.status() == WL_CONNECTED ? INTERVALO_CONSULTA_MS : INTERVALO_SIN_WIFI_MS;
+  if (ahora - ultimaConsulta >= intervalo) {
     ultimaConsulta = ahora;
     if (configuracionCompleta()) {
       consultarYReenviar();

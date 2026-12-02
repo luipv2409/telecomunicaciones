@@ -118,7 +118,6 @@ a.link{color:var(--blue);text-decoration:none;font-weight:600}
 <div class="card small">
  <div class="row" style="align-items:center;margin-bottom:8px">
   <a class="link" href="/sensor">&#128241; Transmisor directo del celular</a>
-  <button class="btn btn-s btn-ghost" style="flex:none" onclick="buscarOta()">&#128260; Buscar OTA en nube</button>
  </div>
  <div id="infoDisp" style="margin-top:6px;line-height:1.6"></div>
 </div>
@@ -265,9 +264,6 @@ async function guardarServidor(){
  const body={host:$('sHost').value.trim(),puerto:String($('sPuerto').value).trim(),disp:$('sDisp').value.trim(),puente:$('sPuente').value.trim()};
  if(!body.host){toast('Escribe el servidor o dominio');return;}
  try{const j=await api('/api/servidor',body);toast('\u2705 Servidor guardado: '+j.url,5000);}catch(e){toast('\u274c '+e.message);}
-}
-async function buscarOta(){
- try{const j=await api('/api/ota/buscar',{});toast('\ud83d\udd04 '+j.mensaje,5000);}catch(e){toast('\u274c '+e.message,5000);}
 }
 
 cargarEstado();cargarGuardadas();escanear(false);

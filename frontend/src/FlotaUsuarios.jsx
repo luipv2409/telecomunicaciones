@@ -652,7 +652,7 @@ export default function FlotaUsuarios({ auth, onMetaActualizada }) {
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-zinc-600"
                 >
                   <option value="cliente">Cliente (solo vehículos asignados)</option>
-                  <option value="admin">Administrador (control total + OTA)</option>
+                  <option value="admin">Administrador</option>
                 </select>
               </div>
 

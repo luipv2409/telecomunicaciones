@@ -787,8 +787,8 @@ export const rutasAdminAnalitica: FastifyPluginAsync = async (fastify: FastifyIn
     if (!username || username.length < 3 || username.length > 50 || !/^[a-z0-9._-]+$/.test(username)) {
       return reply.status(400).send({ error: 'Usuario inválido (3-50 caracteres, solo letras, números, puntos o guiones)' });
     }
-    if (password.length < 4) {
-      return reply.status(400).send({ error: 'La contraseña debe tener al menos 4 caracteres' });
+    if (password.length < 12 || Buffer.byteLength(password) > 72) {
+      return reply.status(400).send({ error: 'La contraseña debe tener al menos 12 caracteres y como máximo 72 bytes' });
     }
 
     try {
@@ -838,8 +838,8 @@ export const rutasAdminAnalitica: FastifyPluginAsync = async (fastify: FastifyIn
       }
 
       if (password.length > 0) {
-        if (password.length < 4) {
-          return reply.status(400).send({ error: 'La nueva contraseña debe tener al menos 4 caracteres' });
+        if (password.length < 12 || Buffer.byteLength(password) > 72) {
+          return reply.status(400).send({ error: 'La contraseña debe tener al menos 12 caracteres y como máximo 72 bytes' });
         }
         const hash = await bcrypt.hash(password, 10);
         await db.query('UPDATE usuarios SET rol = $1, password_hash = $2 WHERE id = $3', [rol, hash, targetId]);

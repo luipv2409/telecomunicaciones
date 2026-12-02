@@ -2,20 +2,13 @@ import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import '@fastify/jwt';
 import { db } from './db';
 import bcrypt from 'bcryptjs';
-import { obtenerComandosPendientes, registrarEstadoActuadores } from './camara_actuadores';
-import { registrarHeartbeatOta } from './ota';
+import { randomBytes } from 'node:crypto';
+import { identificadorValido } from './acceso';
 
-const MAX_DISPOSITIVOS_DIARIOS = 10;
-const dispositivosActivos = new Set<string>();
-let ultimoDia = new Date().toDateString();
-
-function verificarResetDiario() {
-  const hoy = new Date().toDateString();
-  if (hoy !== ultimoDia) {
-    dispositivosActivos.clear();
-    ultimoDia = hoy;
-  }
-}
+const hashInexistente = bcrypt.hashSync(randomBytes(32).toString('hex'), 10);
+const intentosPorIp = new Map<string, number>();
+const limpiadorIntentos = setInterval(() => intentosPorIp.clear(), 60_000);
+limpiadorIntentos.unref();
 
 export const rutasHistorico: FastifyPluginAsync = async (fastify: FastifyInstance) => {
 
@@ -23,19 +16,31 @@ export const rutasHistorico: FastifyPluginAsync = async (fastify: FastifyInstanc
     return { status: 'ok', server: 'TRACE-MIN Telemetria', timestamp: new Date().toISOString() };
   });
 
-  fastify.post('/api/login', async (request, reply) => {
-    const { username, password } = request.body as any;
+  fastify.get('/api/ready', async (_request, reply) => {
+    try {
+      await db.query('SELECT 1 FROM telemetria LIMIT 1');
+      return { status: 'ok' };
+    } catch {
+      return reply.code(503).send({ status: 'unavailable' });
+    }
+  });
+
+  fastify.post('/api/login', { bodyLimit: 4096 }, async (request, reply) => {
+    const intentos = intentosPorIp.get(request.ip) || 0;
+    if (intentos >= 30 || (!intentos && intentosPorIp.size >= 4096)) {
+      return reply.header('Retry-After', '60').code(429).send({ error: 'Intenta de nuevo en un minuto' });
+    }
+    intentosPorIp.set(request.ip, intentos + 1);
+    const { username, password } = (request.body ?? {}) as { username?: unknown; password?: unknown };
+    if (typeof username !== 'string' || username.length > 50 || typeof password !== 'string' ||
+        Buffer.byteLength(password) > 72) return reply.code(401).send({ error: 'Credenciales incorrectas' });
 
     const result = await db.query('SELECT * FROM usuarios WHERE username = $1', [username]);
     const usuario = result.rows[0];
 
-    if (!usuario) {
-      return reply.status(401).send({ error: 'Usuario no encontrado' });
-    }
-
-    const match = await bcrypt.compare(password, usuario.password_hash);
-    if (!match) {
-      return reply.status(401).send({ error: 'Contraseña incorrecta' });
+    const match = await bcrypt.compare(password, usuario?.password_hash || hashInexistente);
+    if (!usuario || !match) {
+      return reply.status(401).send({ error: 'Credenciales incorrectas' });
     }
 
     const token = fastify.jwt.sign({ 
@@ -44,7 +49,8 @@ export const rutasHistorico: FastifyPluginAsync = async (fastify: FastifyInstanc
       rol: usuario.rol 
     });
 
-    return { token, rol: usuario.rol, username: usuario.username };
+    const { exp } = fastify.jwt.decode<{ exp: number }>(token)!;
+    return { token, rol: usuario.rol, username: usuario.username, expira_en: exp * 1000 };
   });
 
   fastify.get('/api/flota/hoy', async (request, reply) => {
@@ -133,8 +139,11 @@ export const rutasHistorico: FastifyPluginAsync = async (fastify: FastifyInstanc
     const user = request.user as any;
     const { dispositivo_id, inicio, fin } = request.query as any;
 
-    if (!dispositivo_id || !inicio || !fin) {
-      return reply.status(400).send({ error: 'Faltan parámetros' });
+    const desde = Date.parse(inicio);
+    const hasta = Date.parse(fin);
+    if (!identificadorValido(dispositivo_id) || !Number.isFinite(desde) || !Number.isFinite(hasta) ||
+        desde > hasta || hasta - desde > 32 * 86_400_000) {
+      return reply.status(400).send({ error: 'Indica un vehículo y un intervalo válido de hasta 32 días' });
     }
 
     if (user.rol !== 'admin') {
@@ -248,206 +257,6 @@ export const rutasHistorico: FastifyPluginAsync = async (fastify: FastifyInstanc
     } catch(err) {
       console.error(err);
       return reply.status(500).send({ error: 'Error BD' });
-    }
-  });
-
-  fastify.post('/api/telemetria', async (request, reply) => {
-    try {
-      verificarResetDiario();
-
-      const b = request.body as any || {};
-
-      const dispositivo_id = b.dispositivo_id || b.d;
-      const latitud = b.latitud !== undefined ? Number(b.latitud) : (b.la !== undefined ? Number(b.la) : null);
-      const longitud = b.longitud !== undefined ? Number(b.longitud) : (b.lo !== undefined ? Number(b.lo) : null);
-
-      if (!dispositivo_id || latitud === null || longitud === null || isNaN(latitud) || isNaN(longitud)) {
-        return reply.status(400).send({ error: 'dispositivo_id, latitud y longitud son requeridos' });
-      }
-
-      if (!dispositivosActivos.has(dispositivo_id)) {
-        if (dispositivosActivos.size >= MAX_DISPOSITIVOS_DIARIOS) {
-          return reply.status(429).send({ error: 'Límite de vehículos alcanzado en este servidor.' });
-        }
-        dispositivosActivos.add(dispositivo_id);
-      }
-
-      const timestamp = b.timestamp || (b.t ? (typeof b.t === 'number' && b.t > 1000000000000 ? new Date(b.t).toISOString() : new Date().toISOString()) : new Date().toISOString());
-      const temperatura = b.temperatura !== undefined ? Number(b.temperatura) : (b.te !== undefined ? Number(b.te) : null);
-      const vibracion = b.vibracion !== undefined ? Number(b.vibracion) : (b.vi !== undefined ? Number(b.vi) : null);
-      const voltaje = b.voltaje !== undefined ? Number(b.voltaje) : (b.vo !== undefined ? Number(b.vo) : null);
-      const velocidad = b.velocidad !== undefined ? Number(b.velocidad) : (b.ve !== undefined ? Number(b.ve) : null);
-      const altitud = b.altitud !== undefined ? Number(b.altitud) : (b.al !== undefined ? Number(b.al) : null);
-      const rumbo = b.rumbo !== undefined ? Number(b.rumbo) : (b.ru !== undefined ? Number(b.ru) : null);
-      const bateria = b.bateria !== undefined ? Number(b.bateria) : (b.ba !== undefined ? Number(b.ba) : null);
-      const pitch = b.pitch !== undefined ? Number(b.pitch) : (b.pi !== undefined ? Number(b.pi) : null);
-      const roll = b.roll !== undefined ? Number(b.roll) : (b.ro !== undefined ? Number(b.ro) : null);
-      const aceleracion_x = b.aceleracion_x !== undefined ? Number(b.aceleracion_x) : (b.ax !== undefined ? Number(b.ax) : null);
-      const aceleracion_y = b.aceleracion_y !== undefined ? Number(b.aceleracion_y) : (b.ay !== undefined ? Number(b.ay) : null);
-      const aceleracion_z = b.aceleracion_z !== undefined ? Number(b.aceleracion_z) : (b.az !== undefined ? Number(b.az) : null);
-
-      const query = `
-        INSERT INTO telemetria (
-          timestamp, 
-          dispositivo_id, 
-          ubicacion, 
-          temperatura, 
-          vibracion, 
-          voltaje,
-          velocidad,
-          altitud,
-          rumbo,
-          bateria,
-          pitch,
-          roll,
-          aceleracion_x,
-          aceleracion_y,
-          aceleracion_z
-        )
-        VALUES (
-          $1, 
-          $2, 
-          ST_SetSRID(ST_MakePoint($3, $4), 4326), 
-          $5, 
-          $6, 
-          $7,
-          $8,
-          $9,
-          $10,
-          $11,
-          $12,
-          $13,
-          $14,
-          $15,
-          $16
-        )
-      `;
-      
-      await db.query(query, [
-        timestamp,
-        dispositivo_id,
-        longitud,
-        latitud,
-        temperatura,
-        vibracion,
-        voltaje,
-        velocidad,
-        altitud,
-        rumbo,
-        bateria,
-        pitch,
-        roll,
-        aceleracion_x,
-        aceleracion_y,
-        aceleracion_z
-      ]);
-
-      const broadcastData = JSON.stringify({ 
-        lo: longitud, 
-        la: latitud, 
-        dispositivo_id,
-        temperatura,
-        vibracion,
-        voltaje,
-        velocidad,
-        altitud,
-        rumbo,
-        bateria,
-        pitch,
-        roll,
-        aceleracion_x,
-        aceleracion_y,
-        aceleracion_z,
-        sensores_extra: b.sensores_extra || b.se || null,
-        timestamp
-      });
-
-      for (const client of fastify.websocketServer.clients) {
-        if (client.readyState === 1) {
-          client.send(broadcastData);
-        }
-      }
-
-      try {
-        const geocercaQuery = `
-          SELECT nombre FROM geocercas 
-          WHERE ST_Contains(poligono, ST_SetSRID(ST_MakePoint($1, $2), 4326))
-        `;
-        const geocercas = await db.query(geocercaQuery, [longitud, latitud]);
-        
-        if (geocercas.rows.length > 0) {
-          for (const gc of geocercas.rows) {
-            const checkAlert = await db.query(`
-              SELECT id FROM alertas 
-              WHERE dispositivo_id = $1 AND tipo = 'geocerca' AND mensaje LIKE $2 AND timestamp > (NOW() - INTERVAL '5 MINUTES')
-            `, [dispositivo_id, `%${gc.nombre}%`]);
-
-            if (checkAlert.rows.length === 0) {
-              const msg = `Vehículo dentro de geocerca: ${gc.nombre}`;
-              await db.query(`
-                INSERT INTO alertas (dispositivo_id, tipo, mensaje, timestamp, ubicacion)
-                VALUES ($1, 'geocerca', $2, $3, ST_SetSRID(ST_MakePoint($4, $5), 4326))
-              `, [dispositivo_id, msg, timestamp, longitud, latitud]);
-
-              const alertData = JSON.stringify({ 
-                alerta: true,
-                dispositivo_id,
-                tipo: 'geocerca',
-                mensaje: msg,
-                timestamp
-              });
-
-              for (const client of fastify.websocketServer.clients) {
-                if (client.readyState === 1) {
-                  client.send(alertData);
-                }
-              }
-            }
-          }
-        }
-
-        if (velocidad !== null && velocidad > 80) {
-          const checkSpeedAlert = await db.query(`
-            SELECT id FROM alertas 
-            WHERE dispositivo_id = $1 AND tipo = 'exceso_velocidad' AND timestamp > (NOW() - INTERVAL '5 MINUTES')
-          `, [dispositivo_id]);
-
-          if (checkSpeedAlert.rows.length === 0) {
-            const msg = `Exceso de velocidad: ${velocidad} km/h`;
-            await db.query(`
-              INSERT INTO alertas (dispositivo_id, tipo, mensaje, timestamp, ubicacion)
-              VALUES ($1, 'exceso_velocidad', $2, $3, ST_SetSRID(ST_MakePoint($4, $5), 4326))
-            `, [dispositivo_id, msg, timestamp, longitud, latitud]);
-
-            const alertData = JSON.stringify({ 
-              alerta: true,
-              dispositivo_id,
-              tipo: 'exceso_velocidad',
-              mensaje: msg,
-              timestamp
-            });
-
-            for (const client of fastify.websocketServer.clients) {
-              if (client.readyState === 1) {
-                client.send(alertData);
-              }
-            }
-          }
-        }
-      } catch (alertErr) {
-        console.error('Error generando alertas en telemetria:', alertErr);
-      }
-
-      if (b.actuadores && typeof b.actuadores === 'object') {
-        registrarEstadoActuadores(dispositivo_id, b.actuadores);
-      }
-
-      const comandos = obtenerComandosPendientes(dispositivo_id);
-      const ota = registrarHeartbeatOta(fastify, dispositivo_id, b);
-      return ota ? { estado: 'ok', comandos, ota } : { estado: 'ok', comandos };
-    } catch (error) {
-      console.error('Error en POST telemetria:', error);
-      reply.status(500).send({ estado: 'error' });
     }
   });
 };

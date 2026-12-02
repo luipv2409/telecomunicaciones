@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { Suspense, lazy, useState, useEffect, useRef } from 'react';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import {
@@ -18,16 +18,17 @@ import {
 } from 'lucide-react';
 import AppShell from './AppShell';
 import Simulador from './Simulador';
-import Dashboard from './Dashboard';
-import Historial from './Historial';
-import Geocercas from './Geocercas';
 import AlertasPanel from './AlertasPanel';
-import FlotaUsuarios from './FlotaUsuarios';
 import ConfigModal from './ConfigModal';
 import DetalleVehiculoModal from './DetalleVehiculoModal';
-import OtaManager from './OtaManager';
 import { getApiUrl, getWsUrl, getConfig, getSubpath } from './config';
 import { ESTILO_MAPA_TACTICO, aplicarCapaMapa } from './mapStyle';
+
+const Dashboard = lazy(() => import('./Dashboard'));
+const Historial = lazy(() => import('./Historial'));
+const Geocercas = lazy(() => import('./Geocercas'));
+const FlotaUsuarios = lazy(() => import('./FlotaUsuarios'));
+const OtaManager = lazy(() => import('./OtaManager'));
 
 function Login({ onLogin, alIrSimulador, alAbrirConfig }) {
   const [username, setUsername] = useState('');
@@ -338,22 +339,22 @@ function MapaView({ auth, flotaMeta = {}, focoMapa = null, onFocoConsumido, onNu
           const props = e.features[0].properties;
           const coord = e.features[0].geometry.coordinates.slice();
 
+          const detalle = document.createElement('div');
+          const lineas = [
+            `${props.dispositivo_id} · ${props.hora}`,
+            `Velocidad ${props.velocidad} km/h · rumbo ${props.rumbo}°`,
+            `Altitud ${props.altitud} m · temperatura ${props.temperatura} °C`,
+            `Vibración ${props.vibracion} G · batería ${props.bateria}%`,
+            `Pitch/Roll ${props.pitch}° / ${props.roll}°`
+          ];
+          for (const linea of lineas) {
+            const fila = document.createElement('div');
+            fila.textContent = linea;
+            detalle.append(fila);
+          }
           new maplibregl.Popup({ className: 'dark-hud-popup' })
             .setLngLat(coord)
-            .setHTML(`
-              <div style="color:#f4f4f5;padding:2px;font-family:system-ui,sans-serif;min-width:180px">
-                <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #27272a;padding-bottom:5px;margin-bottom:6px">
-                  <strong style="color:#ef4444;font-size:12px">${props.dispositivo_id}</strong>
-                  <span style="font-size:10px;color:#71717a;font-family:monospace">${props.hora}</span>
-                </div>
-                <div style="font-size:11px;line-height:1.65;font-family:monospace;color:#d4d4d8">
-                  <div>Vel: <b style="color:#38bdf8">${props.velocidad} km/h</b> · ${props.rumbo}°</div>
-                  <div>Alt: <b>${props.altitud} m</b> · Temp: <b style="color:#f59e0b">${props.temperatura} °C</b></div>
-                  <div>Vib: <b>${props.vibracion} G</b> · Bat: <b style="color:#34d399">${props.bateria}%</b></div>
-                  <div>Pitch/Roll: <b>${props.pitch}° / ${props.roll}°</b></div>
-                </div>
-              </div>
-            `)
+            .setDOMContent(detalle)
             .addTo(mapa);
         });
 
@@ -641,6 +642,7 @@ function MapaView({ auth, flotaMeta = {}, focoMapa = null, onFocoConsumido, onNu
     try {
       const conexionWebsocket = new WebSocket(getWsUrl('/ws'));
       wsRef.current = conexionWebsocket;
+      conexionWebsocket.onopen = () => conexionWebsocket.send(JSON.stringify({ tipo: 'autenticar', token: auth.token }));
 
       conexionWebsocket.onmessage = (evento) => {
         try {
@@ -666,7 +668,8 @@ function MapaView({ auth, flotaMeta = {}, focoMapa = null, onFocoConsumido, onNu
         } catch {}
       };
 
-      conexionWebsocket.onclose = () => {
+      conexionWebsocket.onclose = (evento) => {
+        if (evento.code === 1008) return;
         if (montadoRef.current) {
           reconnectTimerRef.current = setTimeout(() => {
             if (montadoRef.current) iniciarConexionServidor();
@@ -991,7 +994,10 @@ export default function App() {
   const [auth, setAuth] = useState(() => {
     try {
       const guardado = localStorage.getItem('TRACEMIN_AUTH');
-      return guardado ? JSON.parse(guardado) : null;
+      const sesion = guardado ? JSON.parse(guardado) : null;
+      if (sesion && sesion.expira_en > Date.now()) return sesion;
+      localStorage.removeItem('TRACEMIN_AUTH');
+      return null;
     } catch {
       return null;
     }
@@ -1031,6 +1037,10 @@ export default function App() {
         fetch(getApiUrl('/api/alertas?solo_no_leidas=1&limite=1'), { headers })
       ]);
       if (resMeta.ok) setFlotaMeta(await resMeta.json());
+      if (resMeta.status === 401 || resAl.status === 401) {
+        handleLogout();
+        return;
+      }
       if (resAl.ok) {
         const d = await resAl.json();
         setNoLeidas(Number(d.no_leidas || 0));
@@ -1062,6 +1072,12 @@ export default function App() {
     } catch {}
     setModo('mapa');
   };
+
+  useEffect(() => {
+    if (!auth) return;
+    const expirar = setTimeout(handleLogout, Math.max(0, auth.expira_en - Date.now()));
+    return () => clearTimeout(expirar);
+  }, [auth]);
 
   // Acceso directo al Simulador Móvil sin requerir sesión (ideal para el celular en ruta)
   if (!auth && modo === 'simulador') {
@@ -1167,7 +1183,7 @@ export default function App() {
         onAbrirConfig={() => setModalConfigAbierto(true)}
         onLogout={handleLogout}
       >
-        {vistaActual}
+        <Suspense fallback={<p role="status" className="p-4">Cargando vista…</p>}>{vistaActual}</Suspense>
       </AppShell>
 
       <ConfigModal

@@ -4,6 +4,7 @@ import { getApiUrl } from './config';
 export default function DetalleVehiculoModal({ vehiculo, alCerrar, auth }) {
   const [tabActiva, setTabActiva] = useState('sensores'); // 'sensores' | 'camara' | 'actuadores'
   const [timestampFrame, setTimestampFrame] = useState(Date.now());
+  const [frame, setFrame] = useState(null);
   const [pausadoStream, setPausadoStream] = useState(false);
   const [infoCamara, setInfoCamara] = useState(null);
   const [cargandoCamara, setCargandoCamara] = useState(false);
@@ -22,6 +23,7 @@ export default function DetalleVehiculoModal({ vehiculo, alCerrar, auth }) {
   const [confirmarCorteMotor, setConfirmarCorteMotor] = useState(false);
 
   const vehiculoId = vehiculo ? vehiculo.id : '';
+  const token = auth?.token;
 
   // 1. Polling para el streaming de cámara (solo si la pestaña 'camara' está activa y no pausada)
   useEffect(() => {
@@ -36,7 +38,32 @@ export default function DetalleVehiculoModal({ vehiculo, alCerrar, auth }) {
     const intervalo = setInterval(actualizarFrame, 1500); // 1.5s: fluido sin saturar la red ni el ESP32
 
     return () => clearInterval(intervalo);
-  }, [vehiculoId, tabActiva, pausadoStream]);
+  }, [vehiculoId, tabActiva, pausadoStream, token]);
+
+  useEffect(() => {
+    setFrame(null);
+  }, [vehiculoId, token]);
+
+  useEffect(() => {
+    if (!vehiculoId || !token || tabActiva !== 'camara') return;
+    const controlador = new AbortController();
+    const url = getApiUrl(`/api/camara/${encodeURIComponent(vehiculoId)}/frame`);
+    fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: controlador.signal })
+      .then(res => {
+        if (!res.ok) throw new Error('Fotograma no disponible');
+        return res.blob();
+      })
+      .then(blob => { if (!controlador.signal.aborted) setFrame(blob); })
+      .catch(() => { if (!controlador.signal.aborted) setFrame(null); });
+    return () => controlador.abort();
+  }, [vehiculoId, token, tabActiva, timestampFrame]);
+
+  const [urlFrame, setUrlFrame] = useState('');
+  useEffect(() => {
+    const url = frame ? URL.createObjectURL(frame) : '';
+    setUrlFrame(url);
+    return () => { if (url) URL.revokeObjectURL(url); };
+  }, [frame]);
 
   // 2. Polling o carga de actuadores cuando se abre la pestaña 'actuadores'
   useEffect(() => {
@@ -46,12 +73,12 @@ export default function DetalleVehiculoModal({ vehiculo, alCerrar, auth }) {
     const intervalo = setInterval(cargarEstadosActuadores, 2500);
 
     return () => clearInterval(intervalo);
-  }, [vehiculoId, tabActiva]);
+  }, [vehiculoId, tabActiva, token]);
 
   const consultarInfoCamara = async () => {
     try {
       const res = await fetch(getApiUrl(`/api/camara/${encodeURIComponent(vehiculoId)}/info`), {
-        headers: { 'ngrok-skip-browser-warning': 'true' }
+        headers: { Authorization: `Bearer ${token}` }
       });
       if (res.ok) {
         const data = await res.json();
@@ -65,7 +92,7 @@ export default function DetalleVehiculoModal({ vehiculo, alCerrar, auth }) {
   const cargarEstadosActuadores = async () => {
     try {
       const res = await fetch(getApiUrl(`/api/actuadores/${encodeURIComponent(vehiculoId)}`), {
-        headers: { 'ngrok-skip-browser-warning': 'true' }
+        headers: { Authorization: `Bearer ${token}` }
       });
       if (res.ok) {
         const data = await res.json();
@@ -188,7 +215,7 @@ export default function DetalleVehiculoModal({ vehiculo, alCerrar, auth }) {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'ngrok-skip-browser-warning': 'true'
+          Authorization: `Bearer ${token}`
         },
         body: JSON.stringify({
           dispositivo_id: vehiculoId,
@@ -206,10 +233,11 @@ export default function DetalleVehiculoModal({ vehiculo, alCerrar, auth }) {
   };
 
   const descargarSnapshot = () => {
-    const url = getApiUrl(`/api/camara/${encodeURIComponent(vehiculoId)}/frame?t=${timestampFrame}`);
+    if (!frame || !urlFrame) return;
+    const extensiones = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/svg+xml': 'svg' };
     const a = document.createElement('a');
-    a.href = url;
-    a.download = `snapshot_${vehiculoId}_${Date.now()}.jpg`;
+    a.href = urlFrame;
+    a.download = `snapshot_${vehiculoId}_${Date.now()}.${extensiones[frame.type] || 'img'}`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -806,7 +834,7 @@ export default function DetalleVehiculoModal({ vehiculo, alCerrar, auth }) {
 
                   <button
                     onClick={simularFrameDePrueba}
-                    disabled={simulandoFrame}
+                    disabled={simulandoFrame || auth?.rol !== 'admin'}
                     className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white border border-red-500 flex items-center gap-1.5 transition"
                     title="Enviar fotograma sintético desde el navegador para verificar la pantalla"
                   >
@@ -818,7 +846,7 @@ export default function DetalleVehiculoModal({ vehiculo, alCerrar, auth }) {
               {/* Visor de Video / Frame */}
               <div className="relative aspect-video max-h-[500px] w-full bg-zinc-950 rounded-xl overflow-hidden border border-zinc-800 flex items-center justify-center group shadow-2xl">
                 <img
-                  src={getApiUrl(`/api/camara/${encodeURIComponent(vehiculoId)}/frame?t=${timestampFrame}`)}
+                  src={urlFrame || undefined}
                   alt={`Cámara ${vehiculoId}`}
                   className="w-full h-full object-contain"
                   onLoad={() => setCargandoCamara(false)}
@@ -861,7 +889,7 @@ export default function DetalleVehiculoModal({ vehiculo, alCerrar, auth }) {
                   Telemetría Bidireccional & Control de Relés
                 </h3>
                 <p className="text-xs text-zinc-400">
-                  Los comandos de control se encolan en el servidor de TRACE-MIN y son entregados al ESP32 en el cuerpo de respuesta de su siguiente paquete de telemetría (cada 3 seg). De este modo el ESP32 no necesita mantener conexiones abiertas extras ni sufre por tráfico continuo.
+                  El control remoto está deshabilitado. Aquí puedes consultar el último estado informado por el equipo.
                 </p>
               </div>
 
@@ -924,7 +952,7 @@ export default function DetalleVehiculoModal({ vehiculo, alCerrar, auth }) {
                   ) : (
                     <button
                       onClick={() => setConfirmarCorteMotor(true)}
-                      disabled={enviandoComando === 'corte_motor'}
+                      disabled
                       className={`w-full py-2.5 px-4 rounded-lg text-xs font-bold transition flex items-center justify-center gap-2 ${
                         estadosActuadores.corte_motor
                           ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
@@ -957,7 +985,7 @@ export default function DetalleVehiculoModal({ vehiculo, alCerrar, auth }) {
 
                   <button
                     onClick={() => ejecutarComandoActuador('alarma_sonora', !estadosActuadores.alarma_sonora)}
-                    disabled={enviandoComando === 'alarma_sonora'}
+                    disabled
                     className={`w-full py-2.5 px-4 rounded-lg text-xs font-bold transition flex items-center justify-center gap-2 ${
                       estadosActuadores.alarma_sonora
                         ? 'bg-amber-500 hover:bg-amber-400 text-black'
@@ -989,7 +1017,7 @@ export default function DetalleVehiculoModal({ vehiculo, alCerrar, auth }) {
 
                   <button
                     onClick={() => ejecutarComandoActuador('luces_emergencia', !estadosActuadores.luces_emergencia)}
-                    disabled={enviandoComando === 'luces_emergencia'}
+                    disabled
                     className={`w-full py-2.5 px-4 rounded-lg text-xs font-bold transition flex items-center justify-center gap-2 ${
                       estadosActuadores.luces_emergencia
                         ? 'bg-blue-600 hover:bg-blue-500 text-white'
@@ -1021,7 +1049,7 @@ export default function DetalleVehiculoModal({ vehiculo, alCerrar, auth }) {
 
                   <button
                     onClick={() => ejecutarComandoActuador('bloqueo_puertas', !estadosActuadores.bloqueo_puertas)}
-                    disabled={enviandoComando === 'bloqueo_puertas'}
+                    disabled
                     className={`w-full py-2.5 px-4 rounded-lg text-xs font-bold transition flex items-center justify-center gap-2 ${
                       estadosActuadores.bloqueo_puertas
                         ? 'bg-purple-600 hover:bg-purple-500 text-white'

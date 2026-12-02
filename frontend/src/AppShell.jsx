@@ -25,7 +25,7 @@ const TITULOS_VISTA = {
   alertas: { titulo: 'Centro de Alertas', subtitulo: 'Bitácora de eventos, geocercas y excesos de velocidad' },
   geocercas: { titulo: 'Geocercas', subtitulo: 'Perímetros virtuales y zonas monitoreadas' },
   admin: { titulo: 'Flota y Usuarios', subtitulo: 'Gestión de vehículos, roles y permisos de acceso' },
-  ota: { titulo: 'Actualización OTA', subtitulo: 'Despliegue remoto de firmware para dispositivos ESP32' },
+  ota: { titulo: 'Firmware', subtitulo: 'Versiones informadas por los equipos ESP32' },
   simulador: { titulo: 'Puente / Simulador', subtitulo: 'Captura de sensores móviles y rutas virtuales' }
 };
 
@@ -55,7 +55,7 @@ export default function AppShell({
   const navAdmin = esAdmin
     ? [
         { id: 'admin', label: 'Flota y Usuarios', icon: Users },
-        { id: 'ota', label: 'Firmware OTA', icon: Cpu }
+        { id: 'ota', label: 'Firmware', icon: Cpu }
       ]
     : [];
 

@@ -3,12 +3,10 @@ services:
     image: timescale/timescaledb-ha:pg14
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-admin}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Configura POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-telemetria}
-    ports:
-      - "5432:5432"
     volumes:
-      - db_data:/var/lib/postgresql/data
+      - db_data_persistente:/home/postgres/pgdata/data
       - ./init.sql:/docker-entrypoint-initdb.d/init.sql
     restart: always
 
@@ -20,17 +18,25 @@ services:
       DB_HOST: db
       DB_PORT: 5432
       DB_USER: ${POSTGRES_USER:-admin}
-      DB_PASSWORD: ${POSTGRES_PASSWORD:-password}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?Configura POSTGRES_PASSWORD}
       DB_NAME: ${POSTGRES_DB:-telemetria}
-      JWT_SECRET: ${JWT_SECRET:-super-secreto-teleco-123}
+      JWT_SECRET: ${JWT_SECRET:?Configura un JWT_SECRET de al menos 32 bytes}
       HOST_IPS: ${HOST_IPS:-}
+      TRACE_CORS_ORIGINS: ${TRACE_CORS_ORIGINS:-}
+      TRACE_DEVICE_KEYS: ${TRACE_DEVICE_KEYS:-}
+      TRACE_LEGACY_DEVICES: ${TRACE_LEGACY_DEVICES:-}
+      TRACE_LEGACY_BRIDGES: ${TRACE_LEGACY_BRIDGES:-}
     ports:
-      - "3001:3000"
+      - "127.0.0.1:3001:3000"
     volumes:
       - ota_data:/app/ota_storage
     depends_on:
       - db
     restart: always
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   frontend:
     build:
@@ -46,5 +52,5 @@ services:
     restart: always
 
 volumes:
-  db_data:
+  db_data_persistente:
   ota_data:

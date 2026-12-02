@@ -37,17 +37,6 @@ CREATE TABLE IF NOT EXISTS vehiculos_usuarios (
     PRIMARY KEY (dispositivo_id, usuario_id)
 );
 
-INSERT INTO usuarios (id, username, password_hash, rol) VALUES 
-(1, 'admin', '$2b$10$OWdtXcS/9xrznS7ql23hUuXWMnKI9msOkAkIVBo2JdFW1rvHGsvLy', 'admin'),
-(2, 'cliente1', '$2b$10$OWdtXcS/9xrznS7ql23hUuXWMnKI9msOkAkIVBo2JdFW1rvHGsvLy', 'cliente'),
-(3, 'cliente2', '$2b$10$OWdtXcS/9xrznS7ql23hUuXWMnKI9msOkAkIVBo2JdFW1rvHGsvLy', 'cliente')
-ON CONFLICT (id) DO NOTHING;
-
-INSERT INTO vehiculos_usuarios (dispositivo_id, usuario_id) VALUES 
-('Camion-1', 2),
-('Camion-2', 3)
-ON CONFLICT (dispositivo_id, usuario_id) DO NOTHING;
-
 CREATE TABLE IF NOT EXISTS geocercas (
     id SERIAL PRIMARY KEY,
     nombre VARCHAR(100) NOT NULL,

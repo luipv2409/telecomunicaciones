@@ -2,6 +2,15 @@
 
 Guía completa para poner en funcionamiento el sistema de telemetría y seguimiento satelital **TRACE-MIN** en cualquier máquina (servidor local, PC de desarrollo o entorno de producción).
 
+## Actualización de diciembre de 2026
+
+- El backend requiere `JWT_SECRET` de al menos 32 bytes y `POSTGRES_PASSWORD` en el entorno. Los usuarios deben volver a iniciar sesión después del cambio de secreto. La base nueva se inicia sin cuentas de demostración. `backend/seed.ts` crea el primer administrador con una contraseña indicada en `SEED_ADMIN_PASSWORD`.
+- En una instalación existente, la base de datos de la imagen HA puede estar en el sistema de archivos del contenedor. Antes de recrearla, respalda y prueba la restauración. Migra el directorio de datos con PostgreSQL detenido al volumen `db_data_persistente`, que se monta en `/home/postgres/pgdata/data`. Conserva ese montaje si reviertes el código a una revisión anterior.
+- Compila el sketch `firmware/esp32_tracemin/esp32_tracemin.ino` con Arduino-ESP32, ArduinoJson 7, placa ESP32S3 Dev Module, flash de 16 MB y esquema `Custom`. El archivo `partitions.csv` incluido reserva el espacio de LittleFS. Selecciona OPI PSRAM cuando la placa sea el modelo N16R8 y deja desactivado el borrado completo al cargar. Verifica el modelo antes de conectar por USB.
+- Configura el servidor HTTPS y el ID del equipo. En el monitor serie a 115200, con fin de línea, envía `CLAVE ` seguido de la clave del equipo. El servidor conserva únicamente su hash SHA-256 en `TRACE_DEVICE_KEYS`. Comprueba la versión en **Firmware** y la recepción de posiciones en el mapa.
+- Las listas `TRACE_LEGACY_DEVICES` y `TRACE_LEGACY_BRIDGES` mantienen rutas anteriores durante la transición. Retira los IDs después de probar la instalación manual y el nuevo aprovisionamiento. La cola LittleFS tiene capacidad finita y reduce el muestreo a 15 segundos sin Wi-Fi.
+- Comprueba `/api/ready` después del despliegue. El control remoto de actuadores queda deshabilitado y el firmware se instala por USB.
+
 > [!NOTE]
 > **Aviso para Desarrolladores y Agentes de IA:**  
 > Este manual describe el despliegue específico del sistema **TRACE-MIN**.  
