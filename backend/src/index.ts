@@ -19,7 +19,7 @@ const iniciarServidor = async () => {
   const origenes = (process.env.TRACE_CORS_ORIGINS || '').split(',').map(origen => origen.trim()).filter(Boolean);
   const fastify = Fastify({
     bodyLimit: 256 * 1024,
-    trustProxy: 1,
+    trustProxy: (_direccion, salto) => salto === 0,
     logger: { level: 'warn' }
   });
 

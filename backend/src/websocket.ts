@@ -1,10 +1,9 @@
 import { FastifyInstance } from 'fastify';
-import { SocketStream } from '@fastify/websocket';
+import type { WebSocket as Socket } from '@fastify/websocket';
 import { cargarSesion, Sesion } from './acceso';
 import { db } from './db';
 
 const VIGENCIA_PERMISOS_MS = 15_000;
-type Socket = SocketStream['socket'];
 type Suscripcion = { sesion: Sesion; vehiculos: Set<string>; validoHasta: number };
 const suscripciones = new Map<Socket, Suscripcion>();
 
@@ -36,8 +35,7 @@ export function publicarEvento(evento: object, dispositivoId?: string) {
 }
 
 export function configurarWebSockets(fastify: FastifyInstance) {
-  fastify.get('/ws', { websocket: true }, (connection: SocketStream) => {
-    const socket = connection.socket;
+  fastify.get('/ws', { websocket: true }, socket => {
     const espera = setTimeout(() => socket.close(1008, 'Falta autenticación'), 5000);
     let renovar: NodeJS.Timeout | undefined;
     let cerrado = false;
