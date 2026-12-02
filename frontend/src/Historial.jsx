@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { ResponsiveContainer, AreaChart, Area, Tooltip } from 'recharts';
 import { Play, Pause, Search } from 'lucide-react';

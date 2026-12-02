@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { Plus, Trash2, Check, X, Pentagon, Undo2 } from 'lucide-react';
 import { getApiUrl } from './config';
@@ -78,7 +78,7 @@ export default function Geocercas({ auth }) {
           if (creandoRef.current) return;
           new maplibregl.Popup({ className: 'dark-hud-popup' })
             .setLngLat(e.lngLat)
-            .setHTML(`<div style="font-size:12px;font-weight:600;color:#f4f4f5">${e.features[0].properties.nombre}</div>`)
+            .setText(String(e.features[0].properties.nombre))
             .addTo(mapa);
         });
       } else {
