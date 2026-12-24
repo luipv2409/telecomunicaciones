@@ -1,0 +1,44 @@
+name: Compilar y probar Teleco
+
+on:
+  push:
+    branches: [main, ci/validar-teleco]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compilar el backend
+        run: docker build -t teleco-api:ci backend
+      - name: Probar identificadores y sesiones sin base de datos
+        run: |
+          docker run --rm -i --network none teleco-api:ci node <<'JS'
+          const assert = require('node:assert/strict');
+          const {identificadorValido, cargarSesion} = require('./dist/acceso.js');
+          for (const v of ['Camión 02', 'ABC-1', 'X'.repeat(50)]) assert.equal(identificadorValido(v), true);
+          for (const v of ['', null, ' con espacio', 'X'.repeat(51)]) assert.equal(identificadorValido(v), false);
+          (async () => {
+            assert.equal(await cargarSesion(null), null);
+            assert.equal(await cargarSesion({id: 1, exp: 1}), null);
+          })().catch(e => { console.error(e); process.exitCode = 1; });
+          JS
+      - name: Compilar el frontend
+        run: docker build -t teleco-web:ci frontend
+      - name: Comprobar Nginx, la página y sus recursos
+        run: |
+          docker run --rm --network none --add-host backend:127.0.0.1 teleco-web:ci sh -ec '
+            nginx -t
+            cd /usr/share/nginx/html
+            grep -q "id=\"root\"" index.html
+            test -n "$(find assets -name "*.js" -size +0c -print -quit)"
+          '
